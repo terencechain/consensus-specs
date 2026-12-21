@@ -7,17 +7,20 @@ validator index, execution address, VRF root, balance and committee selection
 stay unchanged. No new gossip topic is needed.
 
 The original key takes no part, so a validator with a lost key can rotate. The
-signing key alone can no longer rotate. The original key loses its exit
-authority at the switch and stops being slashable
+replacement key signs a proof of possession, so a request cannot name a mistyped
+key or someone else's key. The signing key alone can no longer rotate. The
+original key loses its exit authority at the switch and stops being slashable
 `MIN_VALIDATOR_WITHDRAWABILITY_DELAY` epochs later, like the key of an exited
 validator.
 
 ## Rules
 
 - The execution address of the validator calls the key rotation contract with
-  the original key and the replacement key. The request reaches the beacon chain
-  with the other execution requests of the payload. A request that fails a check
-  is ignored, and the block stays valid.
+  the original key, the replacement key and a proof of possession of the
+  replacement key. The contract checks the proof and emits the request without
+  it. The request reaches the beacon chain with the other execution requests of
+  the payload. A request that fails a check is ignored, and the block stays
+  valid.
 - A request is ignored during an inactivity leak. With the limit of requests per
   payload, this bounds the rotations that a long fork can leave on one branch
   only.
@@ -45,7 +48,10 @@ validator.
 
 *Note*: The request comes from a new system contract, whose address, fee and
 queue are to be specified. It is expected to follow the withdrawal request
-contract and to set `source_address` to its caller.
+contract and to set `source_address` to its caller. Like the validator PQ
+registration contract, it also checks a proof of possession of `new_pubkey`. The
+proof is a signature by that key over a message that binds it to the original
+key and to the chain. The contract emits the request without it.
 
 | Name                        | Value            |
 | --------------------------- | ---------------- |
@@ -364,6 +370,10 @@ def get_execution_requests_list(execution_requests: ExecutionRequests) -> Sequen
 </details>
 
 ### New `process_key_rotation_request`
+
+*Note*: The contract checks a proof of possession of `new_pubkey`. Since a
+replacement key must be unused, this stops anyone from taking a key that another
+party holds. It also catches a mistyped key.
 
 ```python
 def process_key_rotation_request(state: BeaconState, request: KeyRotationRequest) -> None:
@@ -738,6 +748,14 @@ def on_attester_slashing(store: Store, attester_slashing: AttesterSlashing) -> N
 
 ## Validator behavior
 
+### Requesting a rotation
+
+The new signer generates the replacement key and signs a proof of possession
+with it at a new leaf, recording the leaf as used before releasing the
+signature. The execution address submits the original key, the replacement key
+and the signature to the key rotation contract, which verifies the signature and
+emits a `KeyRotationRequest` without it.
+
 ### Modified `get_execution_requests`
 
 When building on a full parent from before the fork, the proposer leaves the key
@@ -957,12 +975,14 @@ def get_safe_duty_pubkey(
   may need to consume exit churn.
 - Fork choice checks the retirement of the original key against the justified
   state, so it accepts evidence from that key a little longer than a block does.
-- The request carries no proof that anyone holds the replacement key. A wrong
-  key leaves the validator unable to sign from the switch until it exits.
-- The replacement key is reserved once recorded. If it is a key that another
-  party plans to deposit, that party's preregistration fails and its deposit
-  would top up the rotated validator, as with a front-run deposit. A depositor
-  must see its preregistration in the state before depositing.
+- The contract checks a proof of possession, so a request can only name a key
+  whose holder signed for it, and a mistyped key is rejected. The proof shows
+  only that the key could sign when the request was made. A validator that loses
+  the replacement key before the switch cannot sign from the switch until it
+  exits.
+- The replacement key is reserved once recorded, and a later deposit naming it
+  tops up the rotated validator. Because of the proof of possession, only the
+  holder of the key can have it reserved this way.
 - The request is public before it is processed. A deposit that names the
   replacement key first blocks the rotation. Use a fresh key dedicated to this
   validator and retry with another key.
@@ -976,5 +996,4 @@ def get_safe_duty_pubkey(
   choice also checks slashing evidence against the justified state, which can
   lag the record during a finality stall.
 - The request type, the limit per payload and the contract are provisional.
-  Review authority to rotate, proof of the replacement key and deposit handling
-  before scheduling a fork.
+  Review authority to rotate and deposit handling before scheduling a fork.
